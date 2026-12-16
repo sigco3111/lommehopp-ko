@@ -1,0 +1,262 @@
+// npm run build && node tools/check-modes.mjs
+// With GAME_URL set, exercise just the public entry flow. No attempts or scores.
+import { chromium, webkit } from 'playwright'
+import { createApp } from '../server.mjs'
+import { once } from 'node:events'
+import assert from 'node:assert/strict'
+
+let base = process.env.GAME_URL
+let app
+if (!base) {
+  app = createApp({ dbPath: ':memory:' })
+  app.listen(0, '127.0.0.1')
+  await once(app, 'listening')
+  base = 'http://127.0.0.1:' + app.address().port + '/'
+}
+const browser = process.env.WEBKIT ? await webkit.launch() : await chromium.launch({ channel: 'chrome' })
+try {
+  for (const [mode, label] of ['Fjellside', 'Hoppbakke', 'Frikjøring'].entries()) {
+    const mobile = mode === 2
+    const p = await browser.newPage({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 740 },
+      isMobile: mobile,
+      hasTouch: mobile,
+      reducedMotion: mode === 0 ? 'reduce' : 'no-preference',
+    })
+    p.setDefaultTimeout(15000)
+    const errors = [],
+      assets = new Set()
+    p.on('request', (r) => {
+      if (r.url().includes('/modus/')) assets.add(r.url())
+    })
+    p.on('pageerror', (e) => errors.push(e.message))
+    p.on('response', (r) => {
+      if (r.url().includes('/modus/')) {
+        if (!r.ok() && r.status() !== 304) errors.push([r.status(), r.url()])
+      }
+    })
+    if (mobile)
+      await p.addInitScript(() => {
+        localStorage.light = 'night'
+      })
+    await p.goto(base)
+    await p.waitForSelector('#loading', { state: 'hidden' })
+    assert.equal(assets.size, 0)
+    if (mobile) await p.tap('#welcome')
+    else await p.keyboard.press('Enter')
+    const cards = p.locator('#modePicker [data-preview]')
+    await cards.first().waitFor()
+    assert.equal(await cards.count(), 3)
+    if (mode === 0) {
+      // Audio can be streaming. Check each actual poster instead of waiting for network idle.
+      await p.locator('#modePicker video').evaluateAll((clips) =>
+        Promise.all(
+          clips.map((video) => {
+            if (video.hasAttribute('src')) throw Error('Unexpected video request with reduced motion')
+            const image = new Image()
+            image.src = video.poster
+            return image.decode()
+          }),
+        ),
+      )
+      assert.equal(assets.size, 3)
+      assert.ok([...assets].every((url) => url.endsWith('.webp')))
+    } else {
+      await p.waitForFunction(() =>
+        [...document.querySelectorAll('#modePicker video')].every(
+          (v) => v.muted && v.loop && v.currentTime > 0.1 && v.videoWidth > 0,
+        ),
+      )
+    }
+    assert.equal(
+      await p.locator('.modeFooter a').evaluateAll((links) => links.map((link) => link.href).join(' ')),
+      'https://www.linkedin.com/in/walgermo/ https://github.com/Walgermo/lommehopp',
+    )
+    const checkFooter = () =>
+      p.locator('.modeFooter').evaluate((footer) => {
+        const picker = footer.closest('dialog')
+        const cards = picker.querySelector('.modes')
+        const bottom = picker.clientHeight - parseFloat(getComputedStyle(picker).paddingBottom)
+        if (
+          Math.abs(footer.offsetTop + footer.offsetHeight - bottom) > 1 ||
+          footer.offsetTop < cards.offsetTop + cards.offsetHeight
+        )
+          throw Error('Mode footer must sit below the cards at the bottom of the viewport')
+      })
+    await checkFooter()
+    const rankings = p.locator('#modePicker [data-leaders]')
+    assert.equal(await rankings.count(), 3)
+    const response = p.waitForResponse((r) => r.url().includes('/api/scores?period=day'))
+    await rankings.nth(mode).click()
+    const scores = await response
+    assert.ok(scores.ok())
+    const query = new URL(scores.url()).searchParams
+    assert.equal(query.get('sport') ?? 'race', ['race', 'jump', 'tur'][mode])
+    if (mode === 1) assert.equal(query.get('scoring'), 'points')
+    if (mode === 2) assert.match(query.get('seed'), /^\d{6}$/)
+    await p.waitForSelector('#boardCourse')
+    assert.ok((await p.innerText('#boardCourse')).startsWith(label))
+    assert.equal(await p.isVisible('[data-board=distance]'), mode === 2)
+    assert.equal(await p.isVisible('[data-board=legacy]'), mode === 1)
+    await p.click('#board .x')
+    await cards.first().waitFor()
+    await cards.first().focus()
+    let loading
+    if (mode === 1) {
+      await p.keyboard.press('ArrowRight')
+      await p.keyboard.press('Escape')
+      await p.waitForSelector('#welcome')
+      assert.ok(await p.isHidden('#drop'))
+      await p.keyboard.press('Space')
+      await cards.first().waitFor()
+      await cards.nth(1).hover()
+      await p.waitForFunction(() => {
+        const cards = document.querySelectorAll('[data-preview]')
+        return (
+          getComputedStyle(cards[0]).filter.includes('saturate') &&
+          !getComputedStyle(cards[1]).filter.includes('saturate')
+        )
+      })
+      // Observe the loading UI in the outgoing document. Some browsers queue
+      // subsequent Playwright calls until the new page has committed.
+      await p.exposeFunction('recordLoading', (text, card) => {
+        loading = [text, card]
+      })
+      await p.evaluate(() => {
+        document.querySelector('[data-preview=hoppbakke]').addEventListener('click', () => {
+          requestAnimationFrame(() =>
+            window.recordLoading(
+              document.getElementById('modeStatus').innerText,
+              document.querySelector('[aria-busy="true"]')?.dataset.preview,
+            ),
+          )
+        })
+      })
+      await p.route(
+        '**/?hopp',
+        async (route) => {
+          await p.waitForTimeout(250)
+          await route.continue()
+        },
+        { times: 1 },
+      )
+    }
+    if (mobile) {
+      for (const [width, height] of [
+        [320, 568],
+        [480, 320],
+        [540, 360],
+        [550, 360],
+        [568, 320],
+        [600, 500],
+        [844, 390],
+        [390, 844],
+      ]) {
+        await p.setViewportSize({ width, height })
+        await checkFooter()
+        assert.ok(
+          await cards.evaluateAll((items) =>
+            items.every((b) => {
+              const r = b.getBoundingClientRect()
+              return (
+                r.x >= 0 &&
+                r.right <= innerWidth &&
+                r.y >= 0 &&
+                r.bottom <= innerHeight &&
+                b.scrollWidth <= b.clientWidth
+              )
+            }),
+          ),
+          'Cropping at ' + width,
+        )
+      }
+      await cards.nth(mode).tap()
+    } else {
+      if (mode) await p.keyboard.press('ArrowRight')
+      await p.keyboard.press(mode ? 'Enter' : 'Space')
+    }
+    if (mode) await p.waitForURL(base + (mobile ? '?fri' : '?hopp'))
+    await p.waitForSelector('#loading', { state: 'hidden' })
+    await p.waitForSelector('#drop')
+    if (mode === 1) assert.deepEqual(loading, ['Laster Hoppbakke …', 'hoppbakke'])
+    assert.equal(await p.locator('#sports [aria-current]').innerText(), label)
+    assert.equal(await p.getAttribute('body', 'data-mode'), 'ready')
+    assert.equal(await p.getAttribute('[data-sky=' + (mobile ? 'natt' : 'sol') + ']', 'aria-pressed'), 'true')
+    assert.ok((await p.isHidden('#welcome')) && (await p.isHidden('#modePicker')))
+    if (mode === 0) {
+      await p.emulateMedia({ reducedMotion: 'no-preference' })
+      await p.reload()
+      await p.click('#welcome')
+      await p.waitForFunction(() => document.querySelector('#modePicker video').currentTime > 0)
+      await p.click('[data-preview=fjellside]')
+      await p.waitForFunction(() => !document.querySelector('#modePicker video[src]'))
+      await p.waitForSelector('#drop')
+      await p.click('#sports a[href="/?hopp"]')
+      await p.waitForURL('**/?hopp')
+      await p.waitForSelector('#drop')
+      await p.click('#sports a[href="/"]')
+      await p.waitForURL(base)
+      await p.waitForSelector('#drop')
+    }
+    assert.deepEqual(errors, [])
+    console.log(label, 'passed', assets.size, 'preview assets')
+    await p.close()
+  }
+  // Reproduce an accidental double tap near the centre on a storage-blocked phone.
+  const phone = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  })
+  phone.setDefaultTimeout(12000)
+  const phoneErrors = []
+  phone.on('pageerror', (e) => phoneErrors.push(e.message))
+  await phone.addInitScript(() => {
+    for (const key of ['sessionStorage', 'localStorage']) {
+      Object.defineProperty(window, key, {
+        get() {
+          throw Error('storage disabled')
+        },
+      })
+    }
+  })
+  await phone.goto(base)
+  await phone.waitForSelector('#loading', { state: 'hidden' })
+  await phone.touchscreen.tap(195, 422)
+  await phone.waitForTimeout(110)
+  await phone.touchscreen.tap(195, 422)
+  await phone.waitForTimeout(350)
+  assert.equal(phone.url(), base)
+  assert.equal(await phone.isVisible('#modePicker'), true)
+  await phone.tap('#modeSound')
+  assert.equal(await phone.getAttribute('#modeSound', 'aria-label'), 'Slå på lyd')
+  await phone.tap('#modeBack')
+  await phone.waitForSelector('#welcome')
+  await phone.tap('#welcome .primary')
+  await phone.tap('[data-preview=hoppbakke]')
+  await phone.waitForURL(base + '?hopp')
+  await phone.waitForSelector('#loading', { state: 'hidden' })
+  await phone.waitForSelector('#drop')
+  assert.equal(phone.url(), base + '?hopp')
+  assert.equal(await phone.getAttribute('#audio', 'aria-label'), 'Slå på lyd')
+  await phone.click('#sports a[href="/?fri"]')
+  await phone.waitForURL(base + '?fri')
+  await phone.waitForSelector('#drop')
+  assert.equal(await phone.getAttribute('#audio', 'aria-label'), 'Slå på lyd')
+  await phone.reload()
+  await phone.waitForSelector('#welcome')
+  // With sound untouched, we must also handle a throwing sessionStorage setter.
+  await phone.goto(base)
+  await phone.waitForSelector('#loading', { state: 'hidden' })
+  await phone.tap('#welcome .primary')
+  await phone.tap('[data-preview=fri]')
+  await phone.waitForURL(base + '?fri')
+  await phone.waitForSelector('#drop')
+  assert.ok(await phone.isHidden('#welcome'))
+  assert.deepEqual(phoneErrors, [])
+  await phone.close()
+  console.log('Double tap, back, mute and one-use navigation without storage passed')
+} finally {
+  await browser.close()
+  app?.close()
+}

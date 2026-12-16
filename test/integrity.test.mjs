@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { once } from 'node:events'
+import { createHash } from 'node:crypto'
+import { createApp } from '../server.mjs'
+const key = 'test-moderator'
+const adminHash = createHash('sha256').update(key).digest('hex')
+const skier = { name: 'Siri', start: 0, inputs: [] }
+const owner = 'a'.repeat(64)
+const other = 'b'.repeat(64)
+async function fixture(t) {
+  let now = Date.parse('2026-12-16T12:00:00Z')
+  const server = createApp({ dbPath: ':memory:', adminHash, now: () => now })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/'
+  function post(path, data, headers = {}) {
+    return fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(data),
+    })
+  }
+  const issue = async (data = skier, query = '') =>
+    (await (await post('ticket' + query, data, { Authorization: 'Bearer ' + owner })).json()).ticket
+  const submit = (ticket, data = skier, query = '', who = owner) =>
+    post('scores' + query, data, { Authorization: 'Bearer ' + who, 'x-run-ticket': ticket })
+  const list = async () => (await (await fetch(base + 'scores')).json()).scores
+  return { post, issue, submit, list, advance: (ms) => (now += ms) }
+}
+test('Signed attempts bind the browser, name, hill, model, start and expiry', async (t) => {
+  const { post, issue, submit, advance, list } = await fixture(t)
+  assert.equal((await post('scores', skier)).status, 401)
+  const id = await issue()
+  for (const change of [{ start: 1 }, { name: 'Rita' }, { model: 'gold' }])
+    assert.equal((await submit(id, { ...skier, ...change })).status, 403)
+  assert.equal((await submit(id, skier, '?sport=jump')).status, 403)
+  assert.equal((await submit(id, skier, '', other)).status, 403)
+  assert.equal((await submit(id + '.')).status, 403)
+  advance(31 * 60000)
+  assert.equal((await submit(id)).status, 403)
+  assert.deepEqual(await list(), [])
+})
+test('A guest keeps a name across sessions and the downhill and crash boards share only matching runs', async (t) => {
+  const { post, issue, submit, advance, list } = await fixture(t)
+  const id = await issue()
+  advance(25000)
+  assert.equal((await submit(id)).status, 200)
+  assert.equal((await submit(id)).status, 409)
+  const restore = { ...skier, restore: true, name: '  SIRI ' }
+  assert.equal((await post('ticket', restore, { Authorization: 'Bearer ' + other })).status, 403)
+  assert.equal(
+    (await post('ticket', { ...restore, restore: false }, { Authorization: 'Bearer ' + other })).status,
+    409,
+  )
+  assert.equal((await post('ticket', restore, { Authorization: 'Bearer ' + owner })).status, 200)
+  assert.deepEqual(Object.keys((await list())[0]).sort(), ['ms', 'name'])
+  const path = '?sport=tur&seed=123456'
+  const ski = { ...skier, ticks: 3071 }
+  const run = await issue(ski, path)
+  advance(22000)
+  assert.equal((await submit(run, ski, path + '&scoring=fall')).status, 200)
+  assert.equal((await submit(run, { ...ski, ticks: 300 }, path)).status, 409)
+  assert.equal((await submit(run, ski, path)).status, 200)
+  const auth = await post('admin', { action: 'login', key })
+  const cookie = auth.headers.get('set-cookie').split(';')[0]
+  for (const kind of ['tur3-123456', 'fall', 'tur-123456']) {
+    const { rows } = await (await post('admin', { action: 'list', kind }, { cookie })).json()
+    assert.deepEqual(
+      rows.map((row) => row.version),
+      kind === 'tur-123456' ? [] : [3],
+    )
+  }
+})
+test('Unrealistically fast results stay private until a moderator approves. Access expires.', async (t) => {
+  const { post, issue, submit, list, advance } = await fixture(t)
+  const res = await (await submit(await issue())).json()
+  assert.ok(res.pending)
+  assert.deepEqual(await list(), [])
+  assert.equal((await post('admin', { action: 'list', kind: 'race' })).status, 401)
+  assert.equal((await post('admin', { action: 'login', key: 'wrong' })).status, 401)
+  const auth = await post('admin', { action: 'login', key })
+  const cookie = auth.headers.get('set-cookie')
+  assert.match(cookie, /HttpOnly; SameSite=Strict/)
+  const admin = (action, id) => post('admin', { action, id, kind: 'race' }, { cookie: cookie.split(';')[0] })
+  const {
+    rows: [row],
+  } = await (await admin('list')).json()
+  assert.equal(row.status, 'pending')
+  assert.ok(row.reasons.length)
+  assert.ok(row.replay)
+  assert.deepEqual((await (await admin('replay', row.id)).json()).inputs, [])
+  await admin('approve', row.id)
+  assert.deepEqual(await list(), [{ name: skier.name, ms: res.ms }])
+  await admin('hide', row.id)
+  assert.deepEqual(await list(), [])
+  advance(3601000)
+  assert.equal((await admin('approve', row.id)).status, 401)
+})
+
+test('Moderator can review both daily records and hiding one preserves the other', async (t) => {
+  const { post, issue, advance, submit } = await fixture(t)
+  const query = '?sport=tur&seed=123456'
+  for (const [start, ticks] of [
+    [-2, 3094],
+    [0, 3071],
+  ]) {
+    const run = { ...skier, start, ticks }
+    const ticket = await issue(run, query)
+    advance(25000)
+    const response = await submit(ticket, run, query)
+    assert.equal(response.status, 200)
+  }
+  const auth = await post('admin', { action: 'login', key })
+  const cookie = auth.headers.get('set-cookie').split(';')[0]
+  const kind = 'tur3-123456'
+  const { rows } = await (await post('admin', { action: 'list', kind }, { cookie })).json()
+  assert.deepEqual(
+    rows.map((r) => r.jumpCm),
+    [376, 395],
+  )
+  const res = await post('admin', { action: 'hide', kind, id: rows[1].id }, { cookie })
+  assert.equal(res.status, 200)
+  const list = await (await fetch(new URL('/api/scores' + query + '&scoring=distance', res.url))).json()
+  assert.deepEqual(list.scores, [{ name: skier.name, ms: 376 }])
+})
+
+test('Every verified run counts once, including ties, falls and retries after a lost response', async (t) => {
+  const { issue, advance, submit, post, list } = await fixture(t)
+  const ticket = await issue()
+  advance(25000)
+  const result = await submit(ticket)
+  const stats = async () => (await fetch(new URL('/api/scores?stats=today', result.url))).json()
+  const retry = (data) =>
+    post('scores', data, {
+      Authorization: 'Bearer ' + owner,
+      'X-Run-Ticket': ticket,
+      'X-Run-Retry': '1',
+    })
+  assert.deepEqual(await (await retry(skier)).json(), await result.json())
+  assert.equal((await retry({ ...skier, inputs: [[0, 1]] })).status, 409)
+  const second = await issue()
+  advance(24000)
+  assert.equal((await (await submit(second)).json()).improved, false)
+  assert.equal((await list()).length, 1)
+  const path = '?sport=tur&seed=123456'
+  const ski = { ...skier, ticks: 3071 }
+  const tour = await issue(ski, path)
+  advance(22000)
+  assert.equal((await submit(tour, ski, path + '&scoring=fall')).status, 200)
+  assert.equal((await submit(tour, ski, path)).status, 200)
+  const today = await stats()
+  assert.deepEqual(today.rounds, { race: 2, jump: 0, tur: 1 })
+  assert.equal(today.players, 1)
+  assert.equal(today.partial, false)
+  advance(86400000)
+  assert.equal((await stats()).players, 0)
+})

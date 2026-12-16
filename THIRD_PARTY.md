@@ -1,0 +1,32 @@
+# Credits and licenses
+
+The [MIT license](LICENSE) covers the original Lommehopp code and assets, including the procedural model generators and the score for “Ryggvind”. The third-party work below retains its own terms. Keep [NOTICE.txt](public/NOTICE.txt) with the browser build. Vite copies it to the site root.
+
+## Rendering and typography
+
+| Source | Contribution | License |
+| --- | --- | --- |
+| [Three.js](https://github.com/mrdoob/three.js) | Scene rendering, loaders and geometry utilities | MIT |
+| [shader-skills](https://github.com/gokayfem/shader-skills) by gokayfem | GLSL adaptations for atmospheric scattering, noise, light shafts, [water optics and wave filtering](https://github.com/gokayfem/shader-skills/blob/main/skills/shader-art-coding/glsl/water.glsl) and camera effects | MIT |
+| [glsl-studies](https://github.com/gokayfem/glsl-studies) by Gökay Aydoğan | [Terrain studies 01, 28–30 and 51](https://github.com/gokayfem/glsl-studies#terrain) for glacial relief, wind-loaded snow, shoreline ice and valley mist, wind, foliage, [Alpine Valley ripples and height fog](https://github.com/gokayfem/glsl-studies/blob/main/showcases/examples/example-alpine-valley.glsl) and material studies | MIT |
+| [Barlow and Barlow Condensed](https://github.com/jpt/barlow) by the Barlow Project Authors | Interface typefaces, packaged by Fontsource | SIL Open Font License 1.1 |
+| [Racing Sans One](https://fonts.google.com/specimen/Racing+Sans+One) by Pablo Impallari and Rodrigo Fuenzalida | Display typeface, packaged by Fontsource | SIL Open Font License 1.1 |
+
+The [Norwegian guide](docs/GUIDE.md) links individual shaders, rendering references and examples of vintage ski toys that inspired the 3D models. The project includes its own renders. Linked product photographs belong to their respective owners.
+
+## Field recordings and voices
+
+These recordings were released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The game uses edited, filtered and re-encoded excerpts. Web Audio varies the mix during play.
+
+| Files under `public/` | Recordings |
+| --- | --- |
+| `voss.mp3` | [Lydmakeren, Alpine ski POV, Vossestrand](https://freesound.org/people/Lydmakeren/sounds/567839/) |
+| `fall/contacts.mp3` | [Craig Smith, Body falls in hard snow](https://freesound.org/people/craigsmith/sounds/675895/), [Elements-Library, Hard Impact on Snow](https://freesound.org/people/Elements-Library/sounds/683786/), bajko’s [snowball hit 03](https://freesound.org/people/bajko/sounds/378058/) and [snowball hit 02](https://freesound.org/people/bajko/sounds/378059/) |
+| `fall/snow*.mp3` | [IgnasD, Walking on snow sound](https://opengameart.org/content/walking-on-snow-sound) |
+| `fall/puff*.mp3`, `fall/cry*.mp3`, `fall/yell*.mp3` | [HaelDB, Male Grunt/Yelling sounds](https://opengameart.org/content/male-gruntyelling-sounds) |
+
+The original game's four music recordings — “Fjord Breakbeat”, both versions of “Half-Down the Slope” and “Fjorden at Dusk” — were supplied for use in Lommehopp only, and the MIT license for the code does not grant rights to reuse them. They are **not included in this Korean edition**. Lobby and ride music here (`egga.mp3`, `puls.mp3`, `ryggvind.mp3`, `nordlys.mp3`) is synthesized by [Ryggvind.py](tools/Ryggvind.py) without external music samples and is covered by the project's MIT license. `nordlys.mp3` is a transposed variant rendered for this edition.
+
+## Server and tools
+
+[The Vercel Blob SDK](https://www.npmjs.com/package/@vercel/blob) is licensed under Apache-2.0. [Astronomy Engine](https://github.com/cosinekitty/astronomy) by Don Cross is licensed under MIT and generates sky data through [tools/sky.mjs](tools/sky.mjs). The [lockfile](package-lock.json) records the npm packages and versions used by the project. See each package for its license.
