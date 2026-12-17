@@ -72,10 +72,10 @@ export function showFall(score, free) {
     return
   }
   if (!free) {
-    el('resultTitle').textContent = score.total + ' fallpoeng'
+    el('resultTitle').textContent = score.total + ' 넘어짐 점수'
   }
   el('fallTitle').textContent = free
-    ? score.total + ' fallpoeng'
+    ? score.total + ' 넘어짐 점수'
     : score.headFirst
       ? score.base + ' grunnpoeng'
       : score.degrees >= 360

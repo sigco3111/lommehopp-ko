@@ -948,7 +948,7 @@ function liveCrash(fall) {
   const { total, speed, cm, degrees, headFirst, airCm, heightCm, airBonus } = fall.score()
   $('fallCombo').hidden = false
   $('cue').hidden = true
-  $('liveFall').textContent = total + ' fallpoeng'
+  $('liveFall').textContent = total + ' 넘어짐 점수'
   $('liveBonus').hidden = !headFirst
   $('liveImpact').textContent = '충격 ' + (speed / 10).toFixed(1).replace('.', ',') + ' km/t'
   $('liveSlide').textContent = metres(cm)
